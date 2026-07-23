@@ -87,7 +87,7 @@ def main():
         # print(f"\n evals: {evals} | \n evecs: {evecs}")
         omega = -np.angle(evals)
         # print(f"\n omega: {omega} ")
-        eigenphases_grid.append(omega)
+        eigenphases_grid.append(np.sort(omega))
         # eigenvalues_grid.append(evals)
 
     

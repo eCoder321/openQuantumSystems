@@ -13,7 +13,7 @@ def main():
     plt.plot(np.arange(1,R_MAX+1),x)
     plt.xlabel('r')
     plt.ylabel('|c_r|')
-    plt.savefig('fig1_cr_coherence_pi_over_4.png',dpi=300)
+    plt.savefig('../data/outputs/sqn/../data/outputs/sqn/fig1_cr_coherence_pi_over_4.png',dpi=300)
 
     # compute FFT spectrum of |c_r|
     f,p = fft_spectrum(x)
@@ -22,7 +22,7 @@ def main():
     plt.plot(f[1:],p[1:])
     plt.xlabel('frequency')
     plt.ylabel('power')
-    plt.savefig('fig2_fft_cr_pi_over_4.png',dpi=300)
+    plt.savefig('../data/outputs/sqn/fig2_fft_cr_pi_over_4.png',dpi=300)
     
     # theta sweep. compute the coherence sequence, FFT, and eigenphases for various theta values
     thetas = np.linspace(0.001,np.pi/2-0.001,200)
@@ -41,11 +41,7 @@ def main():
         dominant_frequency_index = np.argmax(power_spectrum[1:])+1
         periods.append(1/freqs[dominant_frequency_index])
 
-        #compute the eigenvalues of W_theta
-        w_theta = W(th)
-        evals, evecs = np.linalg.eig(w_theta)
-        omega = -np.angle(evals)
-        eigenphases_grid.append(omega)
+    eigenphases_grid = track_eigenphases(thetas, W)
 
     coherence_sequences = np.array(coherence_sequences)
     fft_power_spectrum_grid = np.array(fft_power_spectrum_grid)
@@ -57,7 +53,7 @@ def main():
     plt.colorbar(label='|c_r|')
     plt.xlabel('r')
     plt.ylabel('theta')
-    plt.savefig('cr_coherence_vs_r_theta.png',dpi=300)
+    plt.savefig('../data/outputs/sqn/cr_coherence_vs_r_theta.png',dpi=300)
     
     # Plot 2: Heatmap of FFT power vs frequency and parameter theta
     plt.figure()
@@ -65,21 +61,21 @@ def main():
     plt.colorbar(label='FFT Power')
     plt.xlabel('frequency')
     plt.ylabel('theta')
-    plt.savefig('fft_power_spectrum_vs_frequency_theta.png',dpi=300)
+    plt.savefig('../data/outputs/sqn/fft_power_spectrum_vs_frequency_theta.png',dpi=300)
     
     # Plot 3: Dominant oscillation period of coherence vs parameter theta
     plt.figure()
     plt.plot(thetas,periods)
     plt.xlabel('theta')
     plt.ylabel('dominant period')
-    plt.savefig('period_vs_theta.png',dpi=300)
+    plt.savefig('../data/outputs/sqn/period_vs_theta.png',dpi=300)
 
     # Plot 4: eigenphase vs theta
     plt.figure()
     plt.plot(thetas,eigenphases_grid)
     plt.xlabel('theta')
     plt.ylabel('eigenphases')
-    plt.savefig('eigenphase_vs_theta.png',dpi=300)
+    plt.savefig('../data/outputs/sqn/eigenphase_vs_theta.png',dpi=300)
 
 
 def idx(a,b,n): return 4*a+2*b+n
@@ -147,6 +143,57 @@ def fft_spectrum(x):
     fft_vals = np.fft.rfft(x_mean)
     power_spectrum = np.abs(fft_vals)**2
     return freqs,power_spectrum
+
+def track_eigenphases(thetas, W_func, dim=8):
+    """
+    Diagonalize W(theta) at each theta, and label eigenvalues so that
+    label k tracks the SAME physical eigenvector across theta -- instead
+    of trusting whatever order np.linalg.eig happens to return.
+
+    How: at each step, compare every new eigenvector to every eigenvector
+    from the previous step (via |<old|new>|, i.e. how similar their
+    directions are), then greedily match each new one to its best-matching
+    old label, most-confident match first.
+    """
+    n_theta = len(thetas)
+    omega_grid = np.zeros((n_theta, dim))
+    evecs_grid = np.zeros((n_theta, dim, dim), dtype=complex)
+
+    # first theta: nothing to compare to yet, so just sort by value
+    evals, evecs = np.linalg.eig(W_func(thetas[0]))
+    omega = -np.angle(evals)
+    order = np.argsort(omega)
+    omega_grid[0] = omega[order]
+    evecs_grid[0] = evecs[:, order]
+
+    for i in range(1, n_theta):
+        evals, evecs = np.linalg.eig(W_func(thetas[i]))
+        omega = -np.angle(evals)
+
+        # overlap[j, k] = how similar new eigenvector k is to
+        # the PREVIOUS step's tracked eigenvector j
+        overlap = np.abs(evecs_grid[i-1].conj().T @ evecs)
+
+        # greedy best-match-first assignment
+        pairs = sorted(
+            ((overlap[j, k], j, k) for j in range(dim) for k in range(dim)),
+            reverse=True
+        )
+        new_order = np.full(dim, -1)
+        assigned_old, used_new = set(), set()
+        for score, j, k in pairs:
+            if j in assigned_old or k in used_new:
+                continue
+            new_order[j] = k
+            assigned_old.add(j)
+            used_new.add(k)
+            if len(assigned_old) == dim:
+                break
+
+        omega_grid[i] = omega[new_order]
+        evecs_grid[i] = evecs[:, new_order]
+
+    return omega_grid
 
 
 main()
