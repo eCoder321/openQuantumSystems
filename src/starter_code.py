@@ -1,19 +1,25 @@
 from importlib.metadata import files
 import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
+from scipy.signal import find_peaks
+
+OUTPUT_DIR = "../data/outputs/active/"
 
 def main():
     theta = np.pi/4
     R_MAX = 200
+    y = test_leakage(theta, 11)
+    y.to_csv(f'{OUTPUT_DIR}leakage.csv', index=False)
     x = coherence_sequence(theta,R_MAX)
-    np.savetxt('../data/outputs/active/coherence_sequence.csv', x, delimiter=',')
+    np.savetxt(f'{OUTPUT_DIR}coherence_sequence.csv', x, delimiter=',')
     print('|c1|=',x[0],' | expected',0.25)
     print('|c2|=',x[1],' | expected', np.sqrt(5)/8)
     plt.figure()
     plt.plot(np.arange(1,R_MAX+1),x)
     plt.xlabel('r')
     plt.ylabel('|c_r|')
-    plt.savefig('../data/outputs/active/cr_coherence_pi_over_4.png',dpi=300)
+    plt.savefig(f'{OUTPUT_DIR}cr_coherence_pi_over_4.png',dpi=300)
 
     #plot a bell chart of coherence, where cr is on x-axis, and the grouping of how much it (or similar numbers) appears is on y-axis
     #what's the proper name of this? distribution histogram, or bell chart? it is a 
@@ -21,17 +27,17 @@ def main():
     plt.hist(x,bins=100)
     plt.xlabel('|c_r|')
     plt.ylabel('frequency')
-    plt.savefig('../data/outputs/active/bell_chart_coherence_pi_over_4.png',dpi=300)
+    plt.savefig(f'{OUTPUT_DIR}bell_chart_coherence_pi_over_4.png',dpi=300)
 
     # """
     # compute FFT spectrum of |c_r|
     f,p = fft_spectrum(x)
-    print("\n frequencies_pi_over_4: ", f, "\n power_spectrum_pi_over_4: ", p)
+    # print("\n frequencies_pi_over_4: ", f, "\n power_spectrum_pi_over_4: ", p)
     plt.figure()
     plt.plot(f[1:],p[1:])
     plt.xlabel('frequency')
     plt.ylabel('power')
-    plt.savefig('../data/outputs/activefft_cr_pi_over_4.png',dpi=300)
+    plt.savefig(f'{OUTPUT_DIR}fft_cr_pi_over_4.png',dpi=300)
     
     # theta sweep. compute the coherence sequence, FFT, and eigenphases for various theta values
     thetas = np.linspace(0.001,np.pi/2-0.001,200)
@@ -51,10 +57,9 @@ def main():
         # print(f"\n freqs_{th}: ", freqs, "\n power_spectrum_{th}: ", power_spectrum)
         fft_power_spectrum_grid.append(power_spectrum)
         # print(f"\n fft_power_spectrum_grid: {fft_power_spectrum_grid}")
-        dominant_frequency_index = np.argmax(power_spectrum[1:])+1
-        # print(f"\n dominant_frequency_index{th}: {dominant_frequency_index}")
-        periods.append(1/freqs[dominant_frequency_index])
-        # print(f"dominant_frequency_{th}: {freqs[dominant_frequency_index]}")
+        period, reliable = refine_dominant_period(freqs, power_spectrum)
+        # print(f"\n period{th}: {period} | reliable: {reliable}")
+        periods.append(period if reliable else np.nan)
         # print(f"\n periods: {periods}")
     
     #compute the eigenvalues of W_theta
@@ -64,7 +69,7 @@ def main():
     print("\ndone with theta sweep")
     # print("\n coherence_sequences[:2]: ", coherence_sequences[:2])
     # print("\n fft_power_spectrum_grid[:2]: ", fft_power_spectrum_grid[:2])
-    print("\n eigenphases_grid: ", eigenphases_grid)
+    # print("\n eigenphases_grid: ", eigenphases_grid)
     coherence_sequences = np.array(coherence_sequences)
     fft_power_spectrum_grid = np.array(fft_power_spectrum_grid)
     eigenphases_grid = np.array(eigenphases_grid)
@@ -75,7 +80,7 @@ def main():
     plt.colorbar(label='|c_r|')
     plt.xlabel('r')
     plt.ylabel('theta')
-    plt.savefig('../data/outputs/active/cr_coherence_vs_r_theta.png',dpi=300)
+    plt.savefig(f'{OUTPUT_DIR}cr_coherence_vs_r_theta.png',dpi=300)
     
     # Plot 2: Heatmap of FFT power vs frequency and parameter theta
     plt.figure()
@@ -83,21 +88,21 @@ def main():
     plt.colorbar(label='FFT Power')
     plt.xlabel('frequency')
     plt.ylabel('theta')
-    plt.savefig('../data/outputs/active/fft_power_spectrum_vs_frequency_theta.png',dpi=300)
+    plt.savefig(f'{OUTPUT_DIR}fft_power_spectrum_vs_frequency_theta.png',dpi=300)
     
     # Plot 3: Dominant oscillation period of coherence vs parameter theta
     plt.figure()
     plt.plot(thetas,periods)
     plt.xlabel('theta')
     plt.ylabel('dominant period')
-    plt.savefig('../data/outputs/active/period_vs_theta.png',dpi=300)
+    plt.savefig(f'{OUTPUT_DIR}period_vs_theta.png',dpi=300)
 
     # Plot 4: eigenphase vs theta
     plt.figure()
     plt.plot(thetas,eigenphases_grid)
     plt.xlabel('theta')
     plt.ylabel('eigenphases')
-    plt.savefig('../data/outputs/active/eigenphase_vs_theta.png',dpi=300)
+    plt.savefig(f'{OUTPUT_DIR}eigenphase_vs_theta.png',dpi=300)
     # """
 
 
@@ -156,6 +161,12 @@ def partial_trace_N(rho):
             out[row,col] = sum(rho[idx(a,b,n),idx(ap,bp,n)] for n in [0,1])
     return out
 
+def partial_trace_N_new(rho_full):
+    """Trace out qubit N from an 8x8 density matrix -> 4x4 rho_AB
+    (basis order 00, 01, 10, 11)."""
+    T = rho_full.reshape(4, 2, 4, 2)
+    return np.einsum('injn->ij', T)
+
 # coherence values |c_r| for running rmax cycles
 def coherence_sequence(theta,rmax=200):
     wt = W(theta)
@@ -167,6 +178,24 @@ def coherence_sequence(theta,rmax=200):
         rhoAB = partial_trace_N(rho)
         vals.append(abs(rhoAB[0,3]))
     return np.array(vals)
+
+# test leakage from the states |01> and |10>
+def test_leakage(theta, rmax=200):
+    wt = W(theta)
+    state = psi0()
+    leaks=[]
+    for r in range(1,rmax+1):
+        state = wt@state
+        rho = np.outer(state,state.conj())
+        rhoAB = partial_trace_N(rho)
+        print(f"rhoAB: {rhoAB} \n rhoAB[0,3] {rhoAB[0,3]}")
+        rhoAB_new = partial_trace_N_new(rho)
+        print(f"\n rhoAB_new: {rhoAB_new} \n rhoAB_new[0,3] : {rhoAB_new[0,3]}")
+        leak = (rhoAB[1,1] + rhoAB[2,2]).real
+        leaks.append({"cycle_num": r, "leak": {leak}})
+        df = pd.DataFrame(leaks)
+    return df
+   
 
 # coherence values c_r for running rmax cycles and comparing to the 1- and 2-cycle formulas
 def coherence_sequence_raw(theta,rmax=200):
@@ -240,5 +269,49 @@ def track_eigenphases(thetas, W_func, dim=8):
         evecs_grid[i] = evecs[:, new_order]
 
     return omega_grid
+
+def refine_dominant_period(freqs, power_spectrum, prominence_ratio=0.1):
+    """
+    Find the dominant oscillation period in a power spectrum, robustly.
+
+    - Ignores bin 0 (the DC / mean-level term -- not a real oscillation).
+    - Only trusts a peak if it's genuinely PROMINENT: it must stick up by at
+      least `prominence_ratio` times the spectrum's tallest value, not just
+      be the tallest bit of flat background noise. Raise prominence_ratio
+      to be stricter, lower it to be more lenient.
+    - Once a real peak is confirmed, refines its exact location with a
+      3-point parabolic fit, so the answer isn't limited to the raw bin
+      spacing.
+
+    Returns (period, is_reliable). If nothing qualifies as a real peak,
+    period is np.nan and is_reliable is False.
+    """
+    spectrum = power_spectrum[1:]      # drop the DC bin
+    freqs_ac = freqs[1:]
+
+    min_prominence = prominence_ratio * np.max(spectrum)
+    peak_indices, _ = find_peaks(spectrum, prominence=min_prominence)
+
+    if len(peak_indices) == 0:
+        return np.nan, False
+
+    # take the tallest peak that passed the prominence bar
+    best = peak_indices[np.argmax(spectrum[peak_indices])]
+
+    # parabolic interpolation using the peak and its two neighbors
+    if 0 < best < len(spectrum) - 1:
+        y_minus, y0, y_plus = spectrum[best-1], spectrum[best], spectrum[best+1]
+        denom = y_minus - 2*y0 + y_plus
+        delta = 0.5 * (y_minus - y_plus) / denom if denom != 0 else 0.0
+        delta = np.clip(delta, -0.5, 0.5)   # keep the correction sane
+    else:
+        delta = 0.0   # peak sits at the very edge, can't interpolate
+
+    bin_spacing = freqs_ac[1] - freqs_ac[0]
+    refined_freq = freqs_ac[best] + delta * bin_spacing
+    if refined_freq <= 0:
+        return np.nan, False
+
+    return 1.0 / refined_freq, True
 
 main()
